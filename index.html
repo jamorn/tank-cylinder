@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Three.js Gas Tank - Device Optimized</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #111; font-family: sans-serif; touch-action: none; }
+        
+        /* แถบข้อมูลด้านล่าง */
+        #status-bar {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: rgba(0, 0, 0, 0.85);
+            color: #ddd;
+            padding: 10px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 12px;
+            border-top: 1px solid #333;
+            z-index: 20;
+            pointer-events: none;
+        }
+
+        .device-info { color: #4CAF50; font-weight: bold; text-transform: uppercase; }
+        .controls-info { display: flex; gap: 20px; }
+        .control-item { display: flex; align-items: center; gap: 5px; }
+        .key { background: #444; padding: 2px 6px; border-radius: 4px; color: white; }
+
+        /* ปรับแต่งสไตล์ของ GUI ให้เหมาะกับนิ้วสัมผัส */
+        .lil-gui { 
+            --width: 280px;
+            --widget-height: 28px;
+            --font-size: 13px;
+        }
+        
+        @media (max-width: 768px) {
+            #status-bar { flex-direction: column; gap: 8px; text-align: center; font-size: 11px; }
+            .controls-info { gap: 10px; flex-wrap: wrap; justify-content: center; }
+            .lil-gui { 
+                --width: 220px;
+                --widget-height: 35px;
+                --font-size: 15px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- แถบสถานะด้านล่างแบบใหม่ -->
+    <div id="status-bar">
+        <div id="device-label">Device: <span class="device-info" id="current-device">Detecting...</span></div>
+        <div class="controls-info" id="controls-display">
+            <!-- ข้อมูลจะถูกใส่ผ่าน JavaScript ตามประเภทอุปกรณ์ -->
+        </div>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+                "three-mesh-bvh": "https://unpkg.com/three-mesh-bvh@0.7.3/build/index.module.js",
+                "three-bvh-csg": "https://unpkg.com/three-bvh-csg@0.0.16/build/index.module.js",
+                "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.19.1/dist/lil-gui.esm.min.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { Evaluator, Brush, Operation, ADDITION, SUBTRACTION } from 'three-bvh-csg';
+        import { GUI } from 'lil-gui';
+
+        let scene, camera, renderer, controls, evaluator;
+        let tankContainer;
+        let deviceType = "PC";
+        
+        const params = {
+            elevation: 3.0,
+            explodeFactor: 0,
+            tankColor: '#ff0000',
+            slopeColor: '#ffff00',
+            flangeColor: '#00ff00',
+            hideAllHoles: false,
+            holeShape: 'Oval', 
+            holeCount: 4,
+            holeRadius: 0.1715,
+            holeScaleX: 1.5,
+            holeScaleZ: 0.8,
+            drillLength: 4.0, 
+            holePosY: 2.566,    
+            holeDistance: 1.6,
+            holeTilt: 0.65,
+            segments: 128
+        };
+
+        const bodyHeight = 4;
+        const slopeHeight = 1.2;
+        const thickness = 0.15; 
+
+        detectDevice();
+        init();
+        animate();
+
+        function detectDevice() {
+            const ua = navigator.userAgent;
+            const deviceLabel = document.getElementById('current-device');
+            const controlsDisplay = document.getElementById('controls-display');
+            
+            if (/(tablet|ipad|playbook|silk)|(android(?!.*mobi))/i.test(ua)) {
+                deviceType = "Tablet";
+            } else if (/Mobile|Android|iP(hone|od)|IEMobile|BlackBerry|Kindle|Silk-Accelerated|(hpw|web)OS|Opera M(obi|ini)/i.test(ua)) {
+                deviceType = "Mobile";
+            } else {
+                deviceType = "PC";
+            }
+
+            deviceLabel.innerText = deviceType;
+
+            // ปรับการแสดงผลวิธีควบคุมตามอุปกรณ์
+            if (deviceType === "PC") {
+                controlsDisplay.innerHTML = `
+                    <div class="control-item"><span class="key">Left Click</span> หมุน</div>
+                    <div class="control-item"><span class="key">Scroll</span> ซูม</div>
+                    <div class="control-item"><span class="key">Right Click</span> เลื่อน</div>
+                `;
+            } else {
+                controlsDisplay.innerHTML = `
+                    <div class="control-item"><span class="key">1 นิ้ว</span> หมุน</div>
+                    <div class="control-item"><span class="key">2 นิ้ว</span> ซูม</div>
+                    <div class="control-item"><span class="key">3 นิ้ว</span> เลื่อน</div>
+                `;
+            }
+        }
+
+        function init() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(8, 6, 10);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.rotateSpeed = (deviceType === "PC") ? 0.8 : 1.2;
+            controls.touchAction = 'none';
+
+            evaluator = new Evaluator();
+            
+            tankContainer = new THREE.Group();
+            scene.add(tankContainer);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+            const light1 = new THREE.DirectionalLight(0xffffff, 1.0);
+            light1.position.set(5, 10, 7.5);
+            scene.add(light1);
+            
+            const light2 = new THREE.DirectionalLight(0xffffff, 0.5);
+            light2.position.set(-5, -5, -5);
+            scene.add(light2);
+
+            const axesHelper = new THREE.AxesHelper(5);
+            scene.add(axesHelper);
+            createAxisLabel("X", new THREE.Vector3(5.2, 0, 0), "red");
+            createAxisLabel("Y", new THREE.Vector3(0, 5.2, 0), "green");
+            createAxisLabel("Z", new THREE.Vector3(0, 0, 5.2), "blue");
+
+            updateTank();
+            setupGUI();
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function createAxisLabel(text, position, color) {
+            const canvas = document.createElement('canvas');
+            const context = canvas.getContext('2d');
+            canvas.width = 64;
+            canvas.height = 64;
+            context.fillStyle = color;
+            context.font = 'Bold 48px Arial';
+            context.textAlign = 'center';
+            context.textBaseline = 'middle';
+            context.fillText(text, 32, 32);
+
+            const texture = new THREE.CanvasTexture(canvas);
+            const spriteMaterial = new THREE.SpriteMaterial({ map: texture });
+            const sprite = new THREE.Sprite(spriteMaterial);
+            sprite.position.copy(position);
+            sprite.scale.set(0.8, 0.8, 0.8);
+            scene.add(sprite);
+        }
+
+        function setupGUI() {
+            const gui = new GUI({ title: `การตั้งค่า (${deviceType})` });
+            
+            if (deviceType !== "PC") {
+                gui.close(); // ปิดเมนูเริ่มต้นบนมือถือ/แท็บเล็ต
+            }
+
+            gui.add(params, 'elevation', 0, 10).name('ความสูง (Elevation)').onChange(updateTank);
+            gui.add(params, 'explodeFactor', 0, 5).name('แยกชิ้นส่วน').onChange(updateTank);
+            
+            const colorFolder = gui.addFolder('สี (Colors)');
+            colorFolder.addColor(params, 'tankColor').name('ตัวถัง').onChange(updateTank);
+            colorFolder.addColor(params, 'slopeColor').name('ส่วนเอียง').onChange(updateTank);
+            colorFolder.addColor(params, 'flangeColor').name('ฝาปิด').onChange(updateTank);
+            
+            const holeFolder = gui.addFolder('รูเจาะ (Holes)');
+            holeFolder.add(params, 'hideAllHoles').name('ปิดรู').onChange(updateTank);
+            holeFolder.add(params, 'holeShape', ['Circle', 'Oval']).name('รูปทรง').onChange(updateTank);
+            holeFolder.add(params, 'holeCount', [4, 6, 8, 10]).name('จำนวน').onChange(updateTank);
+            holeFolder.add(params, 'holeRadius', 0.05, 0.5, 0.01).name('รัศมี').onChange(updateTank);
+            
+            scene.add(new THREE.GridHelper(20, 20, 0x444444, 0x222222));
+        }
+
+        function updateTank() {
+            while(tankContainer.children.length > 0) tankContainer.remove(tankContainer.children[0]);
+            const seg = params.segments;
+            const f = params.explodeFactor;
+
+            const bodyBrush = new Brush(new THREE.CylinderGeometry(2, 2, bodyHeight, seg));
+            const bodyInner = new Brush(new THREE.CylinderGeometry(2 - thickness, 2 - thickness, bodyHeight + 0.1, seg));
+            const slopeBrush = new Brush(new THREE.CylinderGeometry(1.2, 2, slopeHeight, seg));
+            const slopeInner = new Brush(new THREE.CylinderGeometry(1.2 - thickness, 2 - thickness, slopeHeight + 0.1, seg));
+            
+            const slopeYOffset = (bodyHeight / 2) + (slopeHeight / 2);
+            slopeBrush.position.y = slopeYOffset;
+            slopeInner.position.y = slopeYOffset;
+            slopeBrush.updateMatrixWorld();
+            slopeInner.updateMatrixWorld();
+
+            let bodyRes = evaluator.evaluate(bodyBrush, bodyInner, SUBTRACTION);
+            let slopeRes = evaluator.evaluate(slopeBrush, slopeInner, SUBTRACTION);
+
+            if (!params.hideAllHoles) {
+                const drillGeom = new THREE.CylinderGeometry(params.holeRadius, params.holeRadius, params.drillLength, 32);
+                for (let i = 0; i < params.holeCount; i++) {
+                    const drillBrush = new Brush(drillGeom);
+                    const angle = i * (Math.PI * 2 / params.holeCount);
+                    if (params.holeShape === 'Oval') drillBrush.scale.set(params.holeScaleX, 1, params.holeScaleZ);
+                    drillBrush.position.set(Math.cos(angle) * params.holeDistance, params.holePosY, Math.sin(angle) * params.holeDistance);
+                    drillBrush.rotation.set(0, -angle + Math.PI/2, 0);
+                    drillBrush.rotateX(Math.PI / 2 + params.holeTilt);
+                    drillBrush.updateMatrixWorld(true);
+                    bodyRes = evaluator.evaluate(bodyRes, drillBrush, SUBTRACTION);
+                    slopeRes = evaluator.evaluate(slopeRes, drillBrush, SUBTRACTION);
+                }
+            }
+
+            const bodyMesh = bodyRes;
+            bodyMesh.material = new THREE.MeshStandardMaterial({ color: params.tankColor, metalness: 0.5, roughness: 0.5 });
+            
+            const slopeMesh = slopeRes;
+            slopeMesh.material = new THREE.MeshStandardMaterial({ color: params.slopeColor, metalness: 0.5, roughness: 0.5 });
+            slopeMesh.position.y = f; 
+
+            const flangeHeight = 0.25;
+            const flangeGeom = new THREE.CylinderGeometry(1.4, 1.4, flangeHeight, seg);
+            const flangeMesh = new THREE.Mesh(flangeGeom, new THREE.MeshStandardMaterial({ color: params.flangeColor, metalness: 0.7, roughness: 0.3 }));
+            const flangeBaseY = slopeYOffset + (slopeHeight / 2) + (flangeHeight / 2);
+            flangeMesh.position.y = flangeBaseY + (f * 2);
+
+            const nutsGroup = new THREE.Group();
+            const nutHeight = 0.08; 
+            const washerHeight = 0.02;
+            const nutGeom = new THREE.CylinderGeometry(0.08, 0.08, nutHeight, 6); 
+            const nutMat = new THREE.MeshStandardMaterial({ color: 0x8a9ba8, metalness: 0.7, roughness: 0.35 });
+            const washerGeom = new THREE.CylinderGeometry(0.12, 0.12, washerHeight, 16);
+            const washerMat = new THREE.MeshStandardMaterial({ color: 0x9fb1bd, metalness: 0.65, roughness: 0.4 });
+
+            for (let i = 0; i < 10; i++) {
+                const nutAndWasher = new THREE.Group();
+                const angle = (i / 10) * Math.PI * 2;
+                const posX = Math.cos(angle) * 1.15;
+                const posZ = Math.sin(angle) * 1.15;
+                const washer = new THREE.Mesh(washerGeom, washerMat);
+                washer.position.y = washerHeight / 2;
+                nutAndWasher.add(washer);
+                const nut = new THREE.Mesh(nutGeom, nutMat);
+                nut.position.y = washerHeight + (nutHeight / 2); 
+                nutAndWasher.add(nut);
+                nutAndWasher.position.set(posX, 0, posZ);
+                nutsGroup.add(nutAndWasher);
+            }
+            nutsGroup.position.y = flangeMesh.position.y + (flangeHeight / 2);
+
+            const mainGroup = new THREE.Group();
+            mainGroup.add(bodyMesh);
+            mainGroup.add(slopeMesh);
+            mainGroup.add(flangeMesh);
+            mainGroup.add(nutsGroup);
+
+            mainGroup.rotation.z = -Math.PI / 2;
+            mainGroup.position.y = params.elevation; 
+            
+            tankContainer.add(mainGroup);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            detectDevice(); // อัปเดตการตรวจสอบอุปกรณ์เมื่อมีการเปลี่ยนขนาดหน้าจอ
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (controls) controls.update();
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
